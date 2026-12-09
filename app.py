@@ -186,6 +186,35 @@ st.markdown(
 
     hr { border-color: var(--line); }
 
+    /* ---------- theme-proofing: tetap terang walau config.toml / mode gelap browser tidak terbaca ---------- */
+    :root, html, body { color-scheme: light !important; }
+
+    /* semua heading (termasuk "About this project") */
+    h1, h2, h3, h4, h5, h6,
+    [data-testid="stHeading"], [data-testid="stHeading"] *,
+    [data-testid="stSidebar"] :is(h1, h2, h3, h4, h5, h6) { color: var(--text) !important; }
+
+    /* teks sidebar & label widget */
+    [data-testid="stSidebar"] :is(p, li, label, span, small) { color: var(--text); }
+    [data-testid="stSidebar"] [data-testid="stCaptionContainer"] * { color: var(--muted) !important; }
+    [data-testid="stWidgetLabel"] *, [data-testid="stRadio"] label * { color: var(--text) !important; }
+
+    /* file uploader: kotak, teks bantuan, tombol Upload */
+    [data-testid="stFileUploaderDropzone"] {
+        background: var(--panel-2) !important; border: 1px dashed #CDBFA6 !important; border-radius: 14px !important;
+    }
+    [data-testid="stFileUploader"] :is(small, span, p, div, svg) { color: var(--muted) !important; }
+    [data-testid="stFileUploader"] button,
+    [data-testid="stFileUploader"] [data-testid="stBaseButton-secondary"] {
+        background: var(--accent) !important; border: 0 !important; border-radius: 10px !important;
+        color: #FFFDF8 !important; font-weight: 700 !important;
+    }
+    [data-testid="stFileUploader"] button:hover { background: var(--accent-dark) !important; }
+    [data-testid="stFileUploader"] button * { color: #FFFDF8 !important; fill: #FFFDF8 !important; }
+
+    /* tombol bantuan (?) dan tooltip */
+    [data-testid="stTooltipIcon"] * { color: var(--muted) !important; }
+
     footer { visibility: hidden; }
     #MainMenu { visibility: hidden; }
     </style>
