@@ -1,7 +1,9 @@
 import io
 import json
+import heapq
 import struct
 import hashlib
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +23,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-MAX_LZW_PIXELS = 4_000_000
+MAX_HUFFMAN_PIXELS = 4_000_000
 SUPPORTED_TYPES = ["png", "jpg", "jpeg", "jfif", "webp", "bmp", "tif", "tiff"]
 
 
@@ -276,271 +278,137 @@ def calculate_mse_psnr(original: Image.Image, reconstructed: Image.Image):
 
 
 # ============================================================
-# LZW CODING — LOSSLESS
+# HUFFMAN CODING — LOSSLESS
 # ============================================================
-LZW_CLEAR_CODE = 256
-LZW_END_CODE = 257
-LZW_MAX_BITS = 16
-LZW_MAX_CODE = 1 << LZW_MAX_BITS
+def build_huffman_tree(data: bytes):
+    frequencies = Counter(data)
+    heap = []
+    sequence = 0
 
+    for symbol, frequency in frequencies.items():
+        leaf = {
+            "symbol": symbol,
+            "frequency": frequency,
+            "left": None,
+            "right": None,
+        }
+        heapq.heappush(heap, (frequency, sequence, leaf))
+        sequence += 1
 
-class LZWBitWriter:
-    """Menulis kode LZW dengan lebar bit dinamis (9–16 bit)."""
-    def __init__(self):
-        self.output = bytearray()
-        self.buffer = 0
-        self.bit_count = 0
-        self.total_bits = 0
-        self.preview_bits = []
-        self.code_rows = []
-        self.code_count = 0
-
-    def write(self, code: int, width: int, meaning: str = ""):
-        self.buffer = (self.buffer << width) | int(code)
-        self.bit_count += width
-        self.total_bits += width
-        self.code_count += 1
-
-        bit_text = format(int(code), f"0{width}b")
-        preview_length = sum(len(item) for item in self.preview_bits)
-        if preview_length < 700:
-            self.preview_bits.append(bit_text[:700 - preview_length])
-
-        if len(self.code_rows) < 60:
-            self.code_rows.append({
-                "Step": self.code_count,
-                "Code": int(code),
-                "Bit width": width,
-                "Meaning": meaning,
-            })
-
-        while self.bit_count >= 8:
-            self.bit_count -= 8
-            self.output.append((self.buffer >> self.bit_count) & 0xFF)
-            self.buffer &= (1 << self.bit_count) - 1 if self.bit_count else 0
-
-    def finish(self):
-        if self.bit_count:
-            self.output.append((self.buffer << (8 - self.bit_count)) & 0xFF)
-        return bytes(self.output), self.total_bits
-
-
-def format_lzw_phrase(preview: bytearray, total_length: int, max_hex: int = 12) -> str:
-    data = bytes(preview)
-    if data and all(32 <= value <= 126 for value in data):
-        label = repr(data.decode("ascii", errors="replace"))
-    else:
-        label = " ".join(f"{value:02X}" for value in data[:max_hex])
-    if total_length > len(data):
-        label += " …"
-    return label or "(empty)"
-
-
-def lzw_encode_bytes(data: bytes):
-    """LZW encoder dengan kode 9–16 bit dan reset saat dictionary penuh."""
-    if not data:
+    if not heap:
         raise ValueError("Data gambar kosong.")
 
-    # 0–255 adalah dictionary awal untuk seluruh kemungkinan nilai byte.
-    # Kode 256 dan 257 masing-masing dipakai untuk CLEAR dan END.
-    dictionary = {}
-    next_code = 258
-    code_width = 9
-    writer = LZWBitWriter()
+    merge_steps = []
 
-    dictionary_rows = [
-        {"Code": value, "Pattern": f"BYTE {value:02X}"}
-        for value in range(16)
-    ]
-    trace_rows = []
-    dictionary_additions = 0
-    dictionary_resets = 0
-    trace_limit = 50
+    if len(heap) == 1:
+        root = heap[0][2]
+        return root, frequencies, merge_steps
 
-    writer.write(LZW_CLEAR_CODE, code_width, "CLEAR — reset dictionary")
-    current_code = int(data[0])
-    current_preview = bytearray([data[0]])
-    current_length = 1
+    merge_number = 1
+    while len(heap) > 1:
+        freq_a, _, node_a = heapq.heappop(heap)
+        freq_b, _, node_b = heapq.heappop(heap)
 
-    for symbol in data[1:]:
-        key = (current_code, int(symbol))
-        found_code = dictionary.get(key)
+        parent = {
+            "symbol": None,
+            "frequency": freq_a + freq_b,
+            "left": node_a,
+            "right": node_b,
+        }
 
-        if found_code is not None:
-            current_code = found_code
-            if len(current_preview) < 24:
-                current_preview.append(symbol)
-            current_length += 1
-            continue
+        merge_steps.append({
+            "Step": merge_number,
+            "Node A": f"Byte {node_a['symbol']}" if node_a["symbol"] is not None else f"Node {node_a['frequency']}",
+            "Frequency A": freq_a,
+            "Node B": f"Byte {node_b['symbol']}" if node_b["symbol"] is not None else f"Node {node_b['frequency']}",
+            "Frequency B": freq_b,
+            "New node frequency": freq_a + freq_b,
+        })
 
-        phrase_label = format_lzw_phrase(current_preview, current_length)
-        writer.write(current_code, code_width, phrase_label)
+        heapq.heappush(heap, (freq_a + freq_b, sequence, parent))
+        sequence += 1
+        merge_number += 1
 
-        new_phrase_preview = bytearray(current_preview[:24])
-        if len(new_phrase_preview) < 24:
-            new_phrase_preview.append(symbol)
-        new_phrase_label = format_lzw_phrase(new_phrase_preview, current_length + 1)
+    return heap[0][2], frequencies, merge_steps
 
-        if next_code < LZW_MAX_CODE:
-            assigned_code = next_code
-            dictionary[key] = assigned_code
-            next_code += 1
-            dictionary_additions += 1
 
-            if len(dictionary_rows) < 70:
-                dictionary_rows.append({
-                    "Code": assigned_code,
-                    "Pattern": new_phrase_label,
-                })
-            if len(trace_rows) < trace_limit:
-                trace_rows.append({
-                    "Step": len(trace_rows) + 1,
-                    "Pattern found": phrase_label,
-                    "Next byte": f"{symbol:02X}",
-                    "Output code": current_code,
-                    "New dictionary code": assigned_code,
-                    "New pattern": new_phrase_label,
-                })
+def build_huffman_codes(root):
+    codes = {}
 
-            if next_code == (1 << code_width) and code_width < LZW_MAX_BITS:
-                code_width += 1
-        else:
-            writer.write(LZW_CLEAR_CODE, code_width, "CLEAR — dictionary full")
-            dictionary.clear()
-            next_code = 258
-            code_width = 9
-            dictionary_resets += 1
-            if len(trace_rows) < trace_limit:
-                trace_rows.append({
-                    "Step": len(trace_rows) + 1,
-                    "Pattern found": phrase_label,
-                    "Next byte": f"{symbol:02X}",
-                    "Output code": current_code,
-                    "New dictionary code": "RESET",
-                    "New pattern": "Dictionary initialized again",
-                })
+    def walk(node, prefix):
+        if node["symbol"] is not None:
+            codes[node["symbol"]] = prefix or "0"
+            return
+        walk(node["left"], prefix + "0")
+        walk(node["right"], prefix + "1")
 
-        current_code = int(symbol)
-        current_preview = bytearray([symbol])
-        current_length = 1
+    walk(root, "")
+    return codes
 
-    writer.write(
-        current_code,
-        code_width,
-        format_lzw_phrase(current_preview, current_length),
-    )
-    writer.write(LZW_END_CODE, code_width, "END — end of stream")
-    payload, bit_length = writer.finish()
 
-    stats = {
-        "bit_length": bit_length,
-        "code_count": writer.code_count,
-        "unique_symbols": len(set(data)),
-        "dictionary_additions": dictionary_additions,
-        "dictionary_resets": dictionary_resets,
-        "final_dictionary_size": next_code,
-        "average_bits_per_code": bit_length / max(1, writer.code_count),
-        "dictionary_rows": dictionary_rows,
-        "trace_rows": trace_rows,
-        "code_rows": writer.code_rows,
-        "bitstream_preview": "".join(writer.preview_bits),
+def huffman_encode_bytes(data: bytes, codes: dict):
+    output = bytearray()
+    bit_buffer = 0
+    bit_count = 0
+    total_bits = 0
+
+    for symbol in data:
+        code = codes[symbol]
+        code_length = len(code)
+        bit_buffer = (bit_buffer << code_length) | int(code, 2)
+        bit_count += code_length
+        total_bits += code_length
+
+        while bit_count >= 8:
+            bit_count -= 8
+            output.append((bit_buffer >> bit_count) & 0xFF)
+            bit_buffer &= (1 << bit_count) - 1 if bit_count else 0
+
+    if bit_count:
+        output.append((bit_buffer << (8 - bit_count)) & 0xFF)
+
+    return bytes(output), total_bits
+
+
+def huffman_decode_bytes(payload: bytes, codes: dict, bit_length: int, raw_length: int):
+    reverse_codes = {
+        (len(code), int(code, 2)): int(symbol)
+        for symbol, code in codes.items()
     }
-    return payload, stats
 
-
-class LZWBitReader:
-    def __init__(self, data: bytes, bit_length: int):
-        self.data = data
-        self.bit_length = bit_length
-        self.byte_position = 0
-        self.buffer = 0
-        self.available_bits = 0
-        self.consumed_bits = 0
-
-    def read(self, width: int):
-        if self.consumed_bits + width > self.bit_length:
-            return None
-        while self.available_bits < width:
-            self.buffer = (self.buffer << 8) | self.data[self.byte_position]
-            self.byte_position += 1
-            self.available_bits += 8
-        self.available_bits -= width
-        self.consumed_bits += width
-        code = (self.buffer >> self.available_bits) & ((1 << width) - 1)
-        self.buffer &= (1 << self.available_bits) - 1 if self.available_bits else 0
-        return code
-
-
-def lzw_decode_bytes(payload: bytes, bit_length: int, raw_length: int) -> bytes:
-    """LZW decoder; mengembalikan byte asli sebelum transformasi gambar."""
-    reader = LZWBitReader(payload, bit_length)
-    prefix = [-1] * LZW_MAX_CODE
-    suffix = [0] * LZW_MAX_CODE
-    next_code = 258
-    code_width = 9
-    previous_code = None
     decoded = bytearray()
+    current_code = 0
+    current_length = 0
 
-    def expand(code: int) -> bytes:
-        stack = bytearray()
-        current = code
-        while current >= 256:
-            if current >= next_code or prefix[current] < 0:
-                raise ValueError("Dictionary LZW tidak valid saat decoding.")
-            stack.append(suffix[current])
-            current = prefix[current]
-        stack.append(current)
-        stack.reverse()
-        return bytes(stack)
+    for bit_index in range(bit_length):
+        byte_value = payload[bit_index // 8]
+        bit = (byte_value >> (7 - (bit_index % 8))) & 1
+        current_code = (current_code << 1) | bit
+        current_length += 1
 
-    while True:
-        code = reader.read(code_width)
-        if code is None:
-            raise ValueError("Bitstream LZW berakhir sebelum kode END ditemukan.")
-
-        if code == LZW_CLEAR_CODE:
-            next_code = 258
-            code_width = 9
-            previous_code = None
-            continue
-        if code == LZW_END_CODE:
-            break
-
-        if code < next_code:
-            entry = expand(code)
-        elif code == next_code and previous_code is not None:
-            previous_entry = expand(previous_code)
-            entry = previous_entry + previous_entry[:1]
-        else:
-            raise ValueError("Kode LZW tidak valid atau data kompresi rusak.")
-
-        decoded.extend(entry)
-        if previous_code is not None and next_code < LZW_MAX_CODE:
-            prefix[next_code] = previous_code
-            suffix[next_code] = entry[0]
-            next_code += 1
-            # Decoder tertinggal satu penambahan dictionary dari encoder.
-            if next_code == (1 << code_width) - 1 and code_width < LZW_MAX_BITS:
-                code_width += 1
-        previous_code = code
-
-        if len(decoded) > raw_length:
-            raise ValueError("Hasil decoding melebihi panjang data asli.")
+        symbol = reverse_codes.get((current_length, current_code))
+        if symbol is not None:
+            decoded.append(symbol)
+            current_code = 0
+            current_length = 0
+            if len(decoded) == raw_length:
+                break
 
     if len(decoded) != raw_length:
-        raise ValueError("Panjang data hasil decoding tidak sesuai metadata.")
+        raise ValueError("Decoding Huffman gagal: data tidak lengkap atau rusak.")
+
     return bytes(decoded)
 
 
-def prepare_lzw_image(image: Image.Image) -> Image.Image:
-    """Normalisasi gambar sambil mempertahankan transparansi bila tersedia."""
+def prepare_huffman_image(image: Image.Image) -> Image.Image:
+    """Normalize image while preserving transparency and avoiding an unnecessary alpha channel."""
     image = ImageOps.exif_transpose(image)
     has_alpha = "A" in image.getbands() or "transparency" in image.info
     return image.convert("RGBA" if has_alpha else "RGB")
 
 
 def horizontal_delta_encode(raw_data: bytes, width: int, height: int, channels: int) -> bytes:
-    """Prediksi setiap kanal piksel dari piksel di sebelah kirinya."""
+    """Predict each pixel channel from the pixel immediately to its left."""
     pixels = np.frombuffer(raw_data, dtype=np.uint8).reshape(height, width, channels)
     residuals = np.empty_like(pixels)
     residuals[:, 0, :] = pixels[:, 0, :]
@@ -553,7 +421,7 @@ def horizontal_delta_encode(raw_data: bytes, width: int, height: int, channels: 
 
 
 def horizontal_delta_decode(residual_data: bytes, width: int, height: int, channels: int) -> bytes:
-    """Membalikkan prediksi horizontal dengan penjumlahan kumulatif modulo 256."""
+    """Reverse horizontal prediction using cumulative sums modulo 256."""
     residuals = np.frombuffer(
         residual_data, dtype=np.uint8
     ).reshape(height, width, channels).astype(np.uint32)
@@ -561,28 +429,31 @@ def horizontal_delta_decode(residual_data: bytes, width: int, height: int, chann
     return pixels.astype(np.uint8).tobytes()
 
 
-def lzw_compress_image(image: Image.Image, original_name: str):
-    if image.width * image.height > MAX_LZW_PIXELS:
+def huffman_compress_image(image: Image.Image, original_name: str):
+    if image.width * image.height > MAX_HUFFMAN_PIXELS:
         raise ValueError(
             f"Gambar berukuran {image.width * image.height:,} piksel. "
-            f"Untuk menjaga proses LZW tetap responsif, gunakan gambar maksimal "
-            f"{MAX_LZW_PIXELS:,} piksel."
+            f"Untuk menjaga proses Huffman tetap responsif, gunakan gambar maksimal "
+            f"{MAX_HUFFMAN_PIXELS:,} piksel."
         )
 
-    normalized = prepare_lzw_image(image)
+    normalized = prepare_huffman_image(image)
     width, height = normalized.size
     mode = normalized.mode
     channels = len(normalized.getbands())
     raw_data = normalized.tobytes()
 
-    # Prediksi horizontal mengurangi pengulangan lokal sebelum LZW membentuk dictionary.
+    # Predictor mengurangi redundansi antar-piksel sebelum entropy coding.
     encoded_data = horizontal_delta_encode(raw_data, width, height, channels)
-    payload, lzw_stats = lzw_encode_bytes(encoded_data)
+
+    root, frequencies, merge_steps = build_huffman_tree(encoded_data)
+    codes = build_huffman_codes(root)
+    payload, bit_length = huffman_encode_bytes(encoded_data, codes)
 
     metadata = {
-        "format": "PIXZIP COMPRESS_LZW",
-        "version": 1,
-        "algorithm": "Horizontal Delta + LZW Dictionary Coding",
+        "format": "PIXZIP COMPRESS_HUFFMAN",
+        "version": 2,
+        "algorithm": "Horizontal Delta + Huffman Coding",
         "transform": "horizontal-delta-v1",
         "width": width,
         "height": height,
@@ -590,25 +461,24 @@ def lzw_compress_image(image: Image.Image, original_name: str):
         "channels": channels,
         "raw_length": len(raw_data),
         "encoded_length": len(encoded_data),
-        "bit_length": lzw_stats["bit_length"],
+        "bit_length": bit_length,
         "original_name": original_name,
-        "max_code_bits": LZW_MAX_BITS,
-        "dictionary_additions": lzw_stats["dictionary_additions"],
-        "dictionary_resets": lzw_stats["dictionary_resets"],
+        "codes": {str(symbol): code for symbol, code in codes.items()},
     }
     metadata_bytes = json.dumps(metadata, separators=(",", ":")).encode("utf-8")
 
-    # Custom file: magic(4) + metadata length(4) + JSON metadata + LZW payload.
+    # Custom file: magic(4) + metadata length(4) + JSON metadata + encoded payload.
     compressed_file = (
-        b"PLZW"
+        b"PHUF"
         + struct.pack(">I", len(metadata_bytes))
         + metadata_bytes
         + payload
     )
 
-    decoded_encoded = lzw_decode_bytes(
+    decoded_encoded = huffman_decode_bytes(
         payload,
-        metadata["bit_length"],
+        metadata["codes"],
+        bit_length,
         len(encoded_data),
     )
     decoded_data = horizontal_delta_decode(
@@ -621,54 +491,71 @@ def lzw_compress_image(image: Image.Image, original_name: str):
             "Verifikasi lossless gagal: data hasil decoding berbeda dari data piksel awal."
         )
 
+    code_rows = []
+    for symbol, frequency in frequencies.most_common():
+        code = codes[symbol]
+        code_rows.append({
+            "Byte value": symbol,
+            "Frequency": frequency,
+            "Probability (%)": round(frequency / len(encoded_data) * 100, 5),
+            "Huffman code": code,
+            "Code length (bits)": len(code),
+        })
+
+    sample_symbols = encoded_data[:40]
+    sample_bitstream = "".join(codes[symbol] for symbol in sample_symbols)
+    full_bitstream_preview = "".join(
+        codes[symbol] for symbol in encoded_data[:160]
+    )
+
     details = {
         "raw_pixel_bytes": len(raw_data),
         "preprocessed_bytes": len(encoded_data),
         "payload_bytes": len(payload),
         "package_bytes": len(compressed_file),
-        "bit_length": lzw_stats["bit_length"],
-        "code_count": lzw_stats["code_count"],
-        "unique_symbols": lzw_stats["unique_symbols"],
-        "dictionary_additions": lzw_stats["dictionary_additions"],
-        "dictionary_resets": lzw_stats["dictionary_resets"],
-        "final_dictionary_size": lzw_stats["final_dictionary_size"],
-        "average_bits_per_code": lzw_stats["average_bits_per_code"],
+        "bit_length": bit_length,
+        "unique_symbols": len(frequencies),
+        "average_bits_per_symbol": bit_length / len(encoded_data),
         "raw_payload_ratio": len(raw_data) / max(1, len(payload)),
         "preprocessed_payload_ratio": len(encoded_data) / max(1, len(payload)),
         "verified_identical": decoded_data == raw_data,
         "transform": metadata["transform"],
         "mode": mode,
-        "dictionary_rows": lzw_stats["dictionary_rows"],
-        "trace_rows": lzw_stats["trace_rows"],
-        "code_rows": lzw_stats["code_rows"],
-        "bitstream_preview": lzw_stats["bitstream_preview"],
+        "frequency_rows": code_rows,
+        "merge_steps": merge_steps,
+        "codes": codes,
+        "sample_bitstream": sample_bitstream,
+        "bitstream_preview": full_bitstream_preview,
+        "root": root,
         "pixel_array": np.asarray(normalized, dtype=np.uint8),
-        "residual_sample": list(encoded_data[:48]),
     }
+
     return compressed_file, reconstructed, details
 
-
-def lzw_decompress_file(file_bytes: bytes):
-    if file_bytes[:4] != b"PLZW":
-        raise ValueError("File bukan file PixZip Compress LZW yang valid.")
+def huffman_decompress_file(file_bytes: bytes):
+    if file_bytes[:4] != b"PHUF":
+        raise ValueError("File bukan file PixZip Compress Huffman yang valid.")
     if len(file_bytes) < 8:
-        raise ValueError("File LZW tidak lengkap.")
+        raise ValueError("File Huffman tidak lengkap.")
 
     metadata_length = struct.unpack(">I", file_bytes[4:8])[0]
     metadata_start = 8
     metadata_end = metadata_start + metadata_length
     if metadata_end > len(file_bytes):
-        raise ValueError("Metadata file LZW tidak lengkap.")
+        raise ValueError("Metadata file Huffman tidak lengkap.")
 
     metadata = json.loads(file_bytes[metadata_start:metadata_end].decode("utf-8"))
     payload = file_bytes[metadata_end:]
-    decoded = lzw_decode_bytes(
+
+    version = metadata.get("version", 1)
+    decoded = huffman_decode_bytes(
         payload,
+        metadata["codes"],
         metadata["bit_length"],
-        metadata["encoded_length"],
+        metadata.get("encoded_length", metadata["raw_length"]),
     )
 
-    if metadata.get("transform") == "horizontal-delta-v1":
+    if version >= 2 and metadata.get("transform") == "horizontal-delta-v1":
         decoded_data = horizontal_delta_decode(
             decoded,
             metadata["width"],
@@ -676,6 +563,7 @@ def lzw_decompress_file(file_bytes: bytes):
             metadata["channels"],
         )
     else:
+        # Backward compatibility for older PixZip PHUF version 1 files.
         decoded_data = decoded
 
     if len(decoded_data) != metadata["raw_length"]:
@@ -687,6 +575,104 @@ def lzw_decompress_file(file_bytes: bytes):
         decoded_data,
     )
     return image, metadata
+
+
+# ============================================================
+# HUFFMAN TREE VISUALIZATION
+# ============================================================
+def make_huffman_tree_figure(root):
+    leaf_counter = [0]
+    node_counter = [0]
+    positions = {}
+    labels = {}
+    edges = []
+
+    def layout(node, depth=0):
+        node_id = node_counter[0]
+        node_counter[0] += 1
+
+        if node["symbol"] is not None:
+            x = leaf_counter[0]
+            leaf_counter[0] += 1
+            label = f"{node['symbol']}<br>f={node['frequency']}"
+            positions[node_id] = (x, -depth)
+            labels[node_id] = label
+            return node_id, x
+
+        left_id, left_x = layout(node["left"], depth + 1)
+        right_id, right_x = layout(node["right"], depth + 1)
+        x = (left_x + right_x) / 2
+        positions[node_id] = (x, -depth)
+        labels[node_id] = f"Σ {node['frequency']}"
+        edges.append((node_id, left_id, "0"))
+        edges.append((node_id, right_id, "1"))
+        return node_id, x
+
+    layout(root)
+
+    edge_x, edge_y = [], []
+    for parent, child, bit in edges:
+        x0, y0 = positions[parent]
+        x1, y1 = positions[child]
+        edge_x.extend([x0, x1, None])
+        edge_y.extend([y0, y1, None])
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=edge_x,
+        y=edge_y,
+        mode="lines",
+        line=dict(color="rgba(140,124,104,.5)", width=1.2),
+        hoverinfo="skip",
+        showlegend=False,
+    ))
+
+    node_x = [positions[node_id][0] for node_id in positions]
+    node_y = [positions[node_id][1] for node_id in positions]
+    node_text = [labels[node_id] for node_id in positions]
+
+    fig.add_trace(go.Scatter(
+        x=node_x,
+        y=node_y,
+        mode="markers+text",
+        text=node_text,
+        textposition="bottom center",
+        textfont=dict(size=9, color="#3D3329"),
+        marker=dict(
+            size=17,
+            color=[
+                "#A55A41" if "Σ" in label else "#7D8D6A"
+                for label in node_text
+            ],
+            line=dict(width=1, color="#F6F0E4"),
+        ),
+        hovertemplate="%{text}<extra></extra>",
+        showlegend=False,
+    ))
+
+    # Add 0/1 edge labels near the middle of each branch.
+    for parent, child, bit in edges:
+        x0, y0 = positions[parent]
+        x1, y1 = positions[child]
+        fig.add_annotation(
+            x=(x0 + x1) / 2,
+            y=(y0 + y1) / 2,
+            text=bit,
+            showarrow=False,
+            font=dict(size=10, color="#8A4A33"),
+            bgcolor="rgba(255,252,246,.92)",
+        )
+
+    fig.update_layout(
+        height=max(360, min(720, 250 + 16 * len(positions))),
+        margin=dict(l=10, r=10, t=20, b=20),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False),
+        showlegend=False,
+    )
+    return fig
 
 
 # ============================================================
@@ -789,13 +775,12 @@ def show_image_comparison(original: Image.Image, compressed: Image.Image, left_l
         st.image(compressed, use_container_width=True)
 
 
-def show_lzw_process(details: dict):
+def show_huffman_process(details: dict):
     st.markdown('<div class="section-eyebrow">IMAGE CODING WORKFLOW</div>', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">Inside LZW Dictionary Coding</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">Inside Huffman Coding</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="section-copy">Lihat bagaimana gambar diubah menjadi data byte, '
-        'pola yang berulang dimasukkan ke dictionary, lalu diganti dengan kode untuk '
-        'menghasilkan bitstream yang dapat dikembalikan menjadi gambar semula.</div>',
+        '<div class="section-copy">Lihat bagaimana gambar dibaca sebagai byte, '
+        'dianalisis frekuensinya, diubah menjadi kode Huffman, lalu direkonstruksi kembali menjadi gambar semula.</div>',
         unsafe_allow_html=True,
     )
 
@@ -805,92 +790,117 @@ def show_lzw_process(details: dict):
     st.markdown("#### 01 · Pixel representation")
     st.caption(
         f"Gambar dinormalisasi menjadi matriks {details['mode']} berukuran "
-        f"{raw_h} × {raw_w} × {channels}. Setiap piksel direpresentasikan oleh nilai byte "
-        "pada kanal warna."
+        f"{raw_h} × {raw_w} × {channels}. Setelah itu, prediksi horizontal diterapkan "
+        "pada setiap kanal agar redundansi lokal berkurang sebelum byte residual "
+        "dianalisis menggunakan Huffman Coding."
     )
+
     sample_h = min(6, raw_h)
     sample_w = min(6, raw_w)
     sample_rows = []
     channel_names = ["R", "G", "B", "A"][:channels]
     for y in range(sample_h):
         for x in range(sample_w):
-            values = [int(value) for value in pixel_array[y, x]]
+            values = [int(v) for v in pixel_array[y, x]]
             row = {"Coordinate": f"({x}, {y})"}
             row.update({name: value for name, value in zip(channel_names, values)})
             sample_rows.append(row)
     st.dataframe(pd.DataFrame(sample_rows), use_container_width=True, hide_index=True)
-    st.caption("Contoh 6 × 6 piksel pertama. Tabel ini merupakan sampel tampilan, sedangkan proses kompresi menggunakan seluruh data piksel.")
+    st.caption("Contoh 6 × 6 piksel pertama. Tabel ini hanya sampel tampilan piksel; frekuensi Huffman dihitung dari seluruh byte residual hasil prediksi horizontal.")
 
-    st.markdown("#### 02 · Horizontal prediction")
-    residual_rows = [
-        {"Byte index": index, "Residual value": value, "Hex": f"{value:02X}"}
-        for index, value in enumerate(details["residual_sample"][:32])
-    ]
-    st.caption(
-        "Sebelum LZW, sistem menghitung selisih nilai kanal dengan piksel di sebelah kiri. "
-        "Langkah ini membantu mengurangi pengulangan lokal pada data gambar."
-    )
-    st.dataframe(pd.DataFrame(residual_rows), use_container_width=True, hide_index=True)
-
-    st.markdown("#### 03 · Dictionary initialization")
-    st.caption(
-        "Dictionary awal berisi 256 simbol byte (0–255). Kode 256 digunakan sebagai CLEAR "
-        "untuk mengatur ulang dictionary, sedangkan kode 257 menandai akhir bitstream. "
-        "Berikut sebagian isi dictionary awal."
-    )
-    st.dataframe(
-        pd.DataFrame(details["dictionary_rows"][:16]),
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    st.markdown("#### 04 · Dictionary construction")
-    st.caption(
-        "Ketika gabungan pola dan byte berikutnya belum ditemukan, pola saat ini dikeluarkan "
-        "sebagai kode. Gabungan pola tersebut kemudian disimpan ke dictionary dengan kode baru. "
-        "Tabel berikut menampilkan beberapa langkah pertama."
-    )
-    if details["trace_rows"]:
+    st.markdown("#### 02 · Frequency analysis")
+    frequency_df = pd.DataFrame(details["frequency_rows"])
+    left, right = st.columns([1.3, 1], gap="large")
+    with left:
         st.dataframe(
-            pd.DataFrame(details["trace_rows"]),
+            frequency_df.sort_values("Frequency", ascending=False),
             use_container_width=True,
             hide_index=True,
-            height=320,
+            height=300,
         )
-    else:
-        st.info("Belum ada pola baru yang perlu ditambahkan ke dictionary untuk sampel ini.")
-    st.caption(
-        f"Total entri dictionary yang ditambahkan: {details['dictionary_additions']:,}. "
-        f"Dictionary diatur ulang sebanyak {details['dictionary_resets']:,} kali jika kapasitas kode tercapai."
-    )
+    with right:
+        top_frequency = frequency_df.nlargest(20, "Frequency").sort_values("Frequency")
+        fig = go.Figure(go.Bar(
+            x=top_frequency["Frequency"],
+            y=top_frequency["Byte value"].astype(str),
+            orientation="h",
+            marker=dict(
+                color=top_frequency["Frequency"],
+                colorscale=[[0, "#DDAE98"], [1, "#A55A41"]],
+            ),
+        ))
+        fig.update_layout(
+            title="20 most frequent byte symbols",
+            height=300,
+            margin=dict(l=10, r=10, t=45, b=10),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font_color="#3D3329",
+            xaxis_title="Frequency",
+            yaxis_title="Byte value",
+        )
+        st.plotly_chart(fig, use_container_width=True)
 
-    st.markdown("#### 05 · Encoded codes and binary bitstream")
+    st.markdown("#### 03 · Huffman tree construction")
+    merge_df = pd.DataFrame(details["merge_steps"])
     st.caption(
-        "Setiap pola yang dikenali digantikan dengan kode dictionary. Kode menggunakan lebar "
-        "9–16 bit sesuai pertumbuhan dictionary. Berikut sebagian kode yang dihasilkan."
+        f"Sebanyak {len(merge_df):,} proses penggabungan dilakukan. "
+        "Pada setiap langkah, dua node dengan frekuensi paling kecil dipilih, kemudian digabung menjadi satu node baru. Proses ini diulang sampai tersisa satu root tree."
     )
+    if len(merge_df) > 0:
+        first_col, last_col = st.columns(2, gap="large")
+        with first_col:
+            st.markdown("**First merge operations**")
+            st.dataframe(merge_df.head(12), use_container_width=True, hide_index=True)
+        with last_col:
+            st.markdown("**Final merge operations**")
+            st.dataframe(merge_df.tail(12), use_container_width=True, hide_index=True)
+
+    unique_symbols = details["unique_symbols"]
+    if unique_symbols <= 48:
+        with st.expander("Open Huffman tree visualization", expanded=False):
+            st.plotly_chart(
+                make_huffman_tree_figure(details["root"]),
+                use_container_width=True,
+            )
+            st.caption("Node terracotta menunjukkan hasil penggabungan, sedangkan node hijau sage menunjukkan simbol byte asli. Cabang bernilai 0 dan 1 inilah yang membentuk kode Huffman untuk setiap simbol.")
+    else:
+        st.info(
+            f"Gambar ini memiliki {unique_symbols} simbol byte unik. "
+            "Karena jumlahnya cukup banyak, visualisasi pohon lengkap disembunyikan agar tidak terlalu padat. "
+            "Namun, langkah penggabungan node dan tabel kode Huffman tetap ditampilkan."
+        )
+
+    st.markdown("#### 04 · Huffman code table")
+    st.caption("Simbol yang lebih sering muncul biasanya memperoleh kode yang lebih pendek, sedangkan simbol yang jarang muncul memperoleh kode yang lebih panjang.")
     st.dataframe(
-        pd.DataFrame(details["code_rows"]),
+        frequency_df.sort_values(
+            ["Frequency", "Byte value"], ascending=[False, True]
+        ),
         use_container_width=True,
         hide_index=True,
-        height=280,
+        height=320,
+    )
+
+    st.markdown("#### 05 · Binary bitstream")
+    st.caption(
+        "Bagian ini menunjukkan contoh bagaimana simbol byte diganti menjadi deretan bit biner berdasarkan tabel kode Huffman. "
+        "Bitstream lengkap inilah yang kemudian digunakan untuk membentuk file kompresi."
     )
     st.markdown(
-        f'<div class="code-preview">{details["bitstream_preview"]}'
-        f'{"..." if details["bit_length"] > len(details["bitstream_preview"]) else ""}</div>',
+        f'<div class="code-preview">{details["bitstream_preview"][:900]}'
+        f'{"..." if len(details["bitstream_preview"]) > 900 else ""}</div>',
         unsafe_allow_html=True,
     )
     st.caption(
-        f"Total panjang bitstream: {details['bit_length']:,} bit · "
-        f"Jumlah kode: {details['code_count']:,} · "
-        f"Rata-rata: {details['average_bits_per_code']:.3f} bit per kode."
+        f"Total bit untuk seluruh gambar: {details['bit_length']:,} bit · "
+        f"Rata-rata panjang kode adalah {details['average_bits_per_symbol']:.3f} bit per simbol."
     )
 
     st.markdown("#### 06 · Decoding & reconstruction")
     if details["verified_identical"]:
         st.success(
-            "Verifikasi berhasil: seluruh data piksel hasil decoding identik dengan data piksel "
-            "sebelum encoding. Dengan demikian, proses LZW ini bersifat lossless."
+            "Verifikasi berhasil: seluruh byte hasil decoding identik dengan data piksel sebelum proses encoding, sehingga kompresi ini benar-benar bersifat lossless."
         )
 
 
@@ -913,7 +923,7 @@ with st.sidebar:
     st.markdown("### Workspace")
     method = st.radio(
         "Compression method",
-        ["Lossless · LZW", "Lossy · JPEG"],
+        ["Lossless · Huffman", "Lossy · JPEG"],
         index=0,
         help="Pilih algoritma kompresi yang ingin digunakan.",
     )
@@ -932,7 +942,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("#### About this project")
     st.caption(
-        "PixZip Compress menerapkan LZW Dictionary Coding untuk kompresi lossless "
+        "PixZip Compress menerapkan Huffman Coding untuk kompresi lossless "
         "dan JPEG untuk kompresi lossy."
     )
     st.markdown(
@@ -940,7 +950,7 @@ with st.sidebar:
         <div class="tiny-muted">
         <b>Course:</b> Digital Image Processing<br>
         <b>Topics:</b> Image Coding & Compression<br>
-        <b>Algorithms:</b> LZW · JPEG
+        <b>Algorithms:</b> Huffman · JPEG
         </div>
         """,
         unsafe_allow_html=True,
@@ -963,7 +973,7 @@ st.markdown(
             your compressed output in one interactive workspace.
         </div>
         <div class="hero-chip-row">
-            <span class="hero-chip">01 · LZW Dictionary Coding</span>
+            <span class="hero-chip">01 · Huffman Coding</span>
             <span class="hero-chip">02 · JPEG Compression</span>
             <span class="hero-chip">03 · PSNR & MSE Evaluation</span>
         </div>
@@ -982,11 +992,11 @@ with header_left:
         unsafe_allow_html=True,
     )
 with header_right:
-    method_label = "LOSSLESS · LZW" if method == "Lossless · LZW" else "LOSSY · JPEG"
-    method_class = "lossless" if method == "Lossless · LZW" else "lossy"
+    method_label = "LOSSLESS · HUFFMAN" if method == "Lossless · Huffman" else "LOSSY · JPEG"
+    method_class = "lossless" if method == "Lossless · Huffman" else "lossy"
     method_desc = (
-        "Exact pixel reconstruction using horizontal prediction and LZW dictionary coding."
-        if method == "Lossless · LZW"
+        "Exact pixel reconstruction using horizontal prediction and Huffman variable-length coding."
+        if method == "Lossless · Huffman"
         else "JPEG encoding with adjustable quality and measurable distortion."
     )
     st.markdown(
@@ -1042,10 +1052,10 @@ if uploaded_file is not None:
             use_container_width=True,
         )
     with note_col:
-        if method == "Lossless · LZW":
+        if method == "Lossless · Huffman":
             st.caption(
-                "LZW uses RGB/RGBA pixels with horizontal prediction. "
-                "The original file is kept if the LZW package is not smaller."
+                "Huffman uses RGB/RGBA pixels with horizontal prediction. "
+                "The original file is kept if the Huffman package is not smaller."
             )
         else:
             st.caption(
@@ -1056,15 +1066,15 @@ if uploaded_file is not None:
     if run_compression:
         try:
             with st.spinner("Encoding image and comparing output sizes..."):
-                if method == "Lossless · LZW":
-                    candidate_bytes, reconstructed_image, details = lzw_compress_image(
+                if method == "Lossless · Huffman":
+                    candidate_bytes, reconstructed_image, details = huffman_compress_image(
                         original_image,
                         uploaded_file.name,
                     )
                     candidate_selected = len(candidate_bytes) < original_size
                     if candidate_selected:
                         final_bytes = candidate_bytes
-                        final_name = f"{Path(uploaded_file.name).stem}_lzw.lzwimg"
+                        final_name = f"{Path(uploaded_file.name).stem}_huffman.huffimg"
                         final_mime = "application/octet-stream"
                         final_image = reconstructed_image
                     else:
@@ -1080,7 +1090,7 @@ if uploaded_file is not None:
                         "method": method,
                         "requested_quality": None,
                         "candidate_bytes": candidate_bytes,
-                        "candidate_name": f"{Path(uploaded_file.name).stem}_lzw_candidate.lzwimg",
+                        "candidate_name": f"{Path(uploaded_file.name).stem}_huffman_candidate.huffimg",
                         "candidate_mime": "application/octet-stream",
                         "candidate_selected": candidate_selected,
                         "final_bytes": final_bytes,
@@ -1165,12 +1175,12 @@ if uploaded_file is not None:
             unsafe_allow_html=True,
         )
 
-        if method == "Lossless · LZW":
+        if method == "Lossless · Huffman":
             metric_cols = st.columns(4, gap="medium")
             with metric_cols[0]:
                 metric_card("Original upload", format_bytes(original_size), "Input file")
             with metric_cols[1]:
-                metric_card("LZW candidate", format_bytes(candidate_size), "Custom .lzwimg")
+                metric_card("Huffman candidate", format_bytes(candidate_size), "Custom .huffimg")
             with metric_cols[2]:
                 metric_card("Final download", format_bytes(final_size), "Selected output")
             with metric_cols[3]:
@@ -1178,12 +1188,12 @@ if uploaded_file is not None:
 
             if result["candidate_selected"]:
                 st.success(
-                    f"LZW package selected. It is {final_metrics['saving_percent']:.2f}% "
+                    f"Huffman package selected. It is {final_metrics['saving_percent']:.2f}% "
                     "smaller than the uploaded file."
                 )
             else:
                 st.warning(
-                    f"The LZW candidate is {abs(candidate_metrics['saving_percent']):.2f}% "
+                    f"The Huffman candidate is {abs(candidate_metrics['saving_percent']):.2f}% "
                     "larger than the uploaded file. The original file is therefore kept as the "
                     "final download (0% size increase). The raw-to-payload ratio measures the "
                     "pixel-data coding result, not the comparison with the already-compressed input."
@@ -1251,7 +1261,7 @@ if uploaded_file is not None:
                     key="download_algorithm_candidate",
                 )
 
-            if method == "Lossless · LZW":
+            if method == "Lossless · Huffman":
                 st.download_button(
                     "⬇ Download reconstructed PNG",
                     data=result["preview_bytes"],
@@ -1261,7 +1271,7 @@ if uploaded_file is not None:
                     key="download_reconstructed_png",
                 )
                 st.caption(
-                    "The .lzwimg candidate is a custom lossless container. If it is larger "
+                    "The .huffimg candidate is a custom lossless container. If it is larger "
                     "than the source, the final download preserves the original file. The "
                     "reconstructed PNG is provided for visual verification."
                 )
@@ -1272,8 +1282,8 @@ if uploaded_file is not None:
                 )
 
         with tab_process:
-            if method == "Lossless · LZW":
-                show_lzw_process(details)
+            if method == "Lossless · Huffman":
+                show_huffman_process(details)
             else:
                 st.markdown('<div class="section-eyebrow">JPEG ENCODING PIPELINE</div>', unsafe_allow_html=True)
                 st.markdown('<div class="section-title">How JPEG compresses your image</div>', unsafe_allow_html=True)
@@ -1308,21 +1318,18 @@ if uploaded_file is not None:
                 )
 
         with tab_metrics:
-            if method == "Lossless · LZW":
-                st.markdown("#### LZW coding statistics")
+            if method == "Lossless · Huffman":
+                st.markdown("#### Huffman coding statistics")
                 stat_data = {
                     "Metric": [
                         "Raw pixel data",
                         "Horizontal-delta data",
                         "Encoded payload",
-                        "Complete LZW candidate",
+                        "Complete Huffman candidate",
                         "Final downloaded file",
                         "Encoded bit length",
-                        "Encoded code count",
                         "Unique byte symbols",
-                        "Average bits per code",
-                        "Dictionary entries added",
-                        "Dictionary resets",
+                        "Average bits per symbol",
                         "Raw data / payload ratio",
                         "Horizontal prediction",
                         "Decoding verification",
@@ -1334,11 +1341,8 @@ if uploaded_file is not None:
                         format_bytes(details["package_bytes"]),
                         format_bytes(final_size),
                         f"{details['bit_length']:,} bits",
-                        f"{details['code_count']:,}",
                         f"{details['unique_symbols']:,}",
-                        f"{details['average_bits_per_code']:.4f} bits",
-                        f"{details['dictionary_additions']:,}",
-                        f"{details['dictionary_resets']:,}",
+                        f"{details['average_bits_per_symbol']:.4f} bits",
                         f"{details['raw_payload_ratio']:.4f}:1",
                         "Left-neighbour delta per channel",
                         "PASS — pixel bytes reconstructed identically" if details["verified_identical"] else "FAILED",
@@ -1347,9 +1351,9 @@ if uploaded_file is not None:
                 st.dataframe(pd.DataFrame(stat_data), use_container_width=True, hide_index=True)
                 st.markdown("#### How to interpret the result")
                 st.write(
-                    "Aplikasi terlebih dahulu menerapkan prediksi horizontal untuk mengurangi pengulangan lokal antar piksel. "
-                    "Selanjutnya, LZW membentuk dictionary dari gabungan pola byte yang ditemukan. Pola yang sudah tercatat diganti dengan kode dictionary sehingga rangkaian data dapat direpresentasikan lebih ringkas. "
-                    "File kandidat LZW juga memuat metadata selain payload hasil encoding. Karena PNG, JPEG, atau JFIF biasanya sudah terkompresi sebelumnya, ukuran kandidat LZW masih bisa lebih besar dari file asli. Jika hal itu terjadi, file asli dipertahankan sebagai final download."
+                    "Aplikasi ini terlebih dahulu menerapkan horizontal prediction untuk mengurangi redundansi lokal antar piksel. "
+                    "Setelah itu, Huffman Coding memberikan kode yang lebih pendek untuk simbol residual-byte yang lebih sering muncul, dan kode yang lebih panjang untuk simbol yang lebih jarang muncul. "
+                    "File kandidat Huffman juga memuat metadata selain payload hasil pengodean. Karena PNG, JPEG, atau JFIF biasanya sudah terkompresi sebelumnya, ukuran kandidat Huffman masih bisa lebih besar dari file asli. Jika hal itu terjadi, maka file asli akan dipertahankan sebagai final download."
                 )
             else:
                 st.markdown("#### JPEG quality evaluation")
@@ -1399,7 +1403,7 @@ st.markdown(
     """
     <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:#6B5C4B;font-size:.78rem;">
         <span>PIXZIP COMPRESS · IMAGE COMPRESSION SYSTEM</span>
-        <span>LZW Dictionary Coding · JPEG · MSE · PSNR</span>
+        <span>Huffman Coding · JPEG · MSE · PSNR</span>
     </div>
     """,
     unsafe_allow_html=True,
