@@ -16,7 +16,7 @@ PixZip_Compress/
 ├── README.md
 ├── LICENSE
 ├── .gitignore
-├── image_compression_classical_huffman_jpeg_visual.ipynb
+├── PixZip_Compress.ipynb
 └── .streamlit/
     └── config.toml
 ```
