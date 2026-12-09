@@ -1,159 +1,131 @@
-# PixelLab — Image Compression Studio
+# PixZip Compress — Sistem Kompresi Gambar
 
-PixelLab adalah aplikasi web untuk mempelajari dan mencoba dua metode kompresi citra:
+PixZip Compress adalah aplikasi web untuk mempelajari dan mencoba dua metode kompresi citra:
 
-- **Lossless — Huffman Coding**: mengubah data piksel RGBA menjadi bitstream dengan kode panjang variabel. Aplikasi menyediakan visualisasi frekuensi simbol, proses penggabungan node, tabel kode, bitstream, decoding, dan verifikasi bahwa data piksel dapat dipulihkan secara identik.
-- **Lossy — JPEG**: mengompresi gambar menggunakan encoder JPEG (Pillow/libjpeg) dengan pengaturan kualitas. Aplikasi menampilkan gambar hasil, ukuran file, MSE, dan PSNR.
+- **Lossless — Huffman Coding (tanpa kehilangan data):** data piksel RGBA diubah menjadi bitstream menggunakan kode dengan panjang bervariasi. Aplikasi menampilkan frekuensi simbol, proses penggabungan simpul, pohon Huffman, tabel kode, contoh bitstream, serta verifikasi decoding.
+- **Lossy — JPEG (dengan kehilangan sebagian data):** gambar dikompresi menggunakan encoder JPEG dengan pengaturan kualitas. Aplikasi menampilkan perbandingan gambar, ukuran berkas, MSE, dan PSNR.
 
 Aplikasi dibuat menggunakan Python dan Streamlit.
 
-## 1. Struktur project
+## 1. Struktur folder
 
 ```text
-pixellab-streamlit/
+PixZip_Compress/
 ├── app.py
 ├── requirements.txt
 ├── README.md
+├── LICENSE
 ├── .gitignore
+├── image_compression_classical_huffman_jpeg_visual.ipynb
 └── .streamlit/
     └── config.toml
 ```
 
-## 2. Jalankan di komputer sendiri
+## 2. Menjalankan aplikasi di komputer
 
-Pastikan Python 3.10 atau lebih baru sudah terpasang.
+Pastikan Python sudah terpasang. Pada Windows, buka PowerShell di folder project lalu jalankan:
 
-### Windows
-
-```bash
+```powershell
 py -m venv .venv
-.venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 pip install -r requirements.txt
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
-### macOS / Linux
+Aplikasi akan terbuka di `http://localhost:8501`.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-streamlit run app.py
-```
+## 3. Mengunggah perubahan ke GitHub
 
-Aplikasi akan terbuka pada alamat lokal yang ditampilkan di terminal, biasanya:
-
-```text
-http://localhost:8501
-```
-
-## 3. Upload ke GitHub
-
-1. Buat repository baru di GitHub, misalnya `pixellab-image-compression`.
-2. Upload seluruh isi folder project ini, bukan hanya `app.py`.
-3. Pastikan `app.py` berada di root repository.
-4. Pastikan `requirements.txt` juga berada di root repository.
-5. Commit file ke branch `main`.
-
-Alternatif menggunakan Git:
-
-```bash
-git init
+```powershell
 git add .
-git commit -m "Initial commit: PixelLab image compression app"
-git branch -M main
-git remote add origin https://github.com/USERNAME/pixellab-image-compression.git
-git push -u origin main
+git commit -m "Update PixZip Compress interface"
+git push
 ```
 
-Ganti `USERNAME` dengan username GitHub milikmu.
+Repository: https://github.com/Mahdaannisa/PixZip_Compress
 
-## 4. Deploy ke Streamlit Community Cloud
+## 4. Deployment ke Streamlit Community Cloud
 
 1. Buka https://share.streamlit.io/
-2. Login menggunakan akun GitHub.
-3. Klik **Create app** atau **New app**.
-4. Pilih repository `pixellab-image-compression`.
+2. Masuk menggunakan akun GitHub.
+3. Pilih **Create app**.
+4. Pilih repository `Mahdaannisa/PixZip_Compress`.
 5. Pilih branch `main`.
-6. Isi **Main file path** dengan `app.py`.
+6. Isi jalur file utama dengan `app.py`.
 7. Klik **Deploy**.
 
-Streamlit Cloud akan membaca `requirements.txt` dan memasang library secara otomatis.
+Streamlit akan membaca `requirements.txt` dan memasang library yang dibutuhkan secara otomatis.
 
 ## 5. Cara menggunakan aplikasi
 
-1. Buka aplikasi PixelLab.
-2. Upload gambar PNG, JPG, JPEG, WEBP, BMP, atau TIFF.
-3. Pilih metode pada sidebar:
-   - `Lossless · Huffman`
-   - `Lossy · JPEG`
+1. Buka PixZip Compress.
+2. Unggah gambar berformat PNG, JPG, JPEG, WEBP, BMP, atau TIFF.
+3. Pilih metode kompresi pada bagian **Ruang Kerja**:
+   - **Tanpa Kehilangan Data — Huffman**
+   - **Dengan Kehilangan Data — JPEG**
 4. Jika memilih JPEG, atur kualitas kompresi.
-5. Klik **Compress image**.
-6. Lihat hasil pada tab **Results & Download**.
-7. Buka tab **Coding Process** untuk mempelajari proses algoritma.
-8. Unduh file kompresi dan/atau gambar hasil rekonstruksi.
+5. Klik **Kompres Gambar**.
+6. Amati hasil pada tab **Hasil & Unduh**.
+7. Buka tab **Proses Pengodean** untuk mempelajari tahapan algoritma.
+8. Unduh berkas kompresi atau gambar hasil rekonstruksi.
 
-## 6. File hasil kompresi
+## 6. Berkas hasil kompresi
 
-### Huffman
+### Huffman Coding
 
-- `.huffimg`: container khusus PixelLab berisi metadata, codebook Huffman, dan bitstream.
+- `.huffimg`: format khusus PixZip Compress yang menyimpan metadata, tabel kode Huffman, dan bitstream.
 - `.png`: gambar hasil rekonstruksi yang dapat dibuka dengan aplikasi gambar biasa.
 
-File `.huffimg` bukan PNG/JPG. File tersebut perlu dibaca dengan fungsi `huffman_decompress_file()` pada `app.py`.
+Berkas `.huffimg` bukan berkas PNG/JPG. Untuk membacanya kembali, gunakan fungsi `huffman_decompress_file()` pada `app.py`.
 
 ### JPEG
 
-- `.jpg`: file JPEG standar yang dapat dibuka di perangkat umum.
+- `.jpg`: berkas JPEG standar yang dapat dibuka di perangkat umum.
 
-## 7. Penjelasan evaluasi
+## 7. Metrik evaluasi
 
 ### Huffman Coding
 
 Aplikasi menampilkan:
-- Matriks piksel RGBA (contoh bagian awal gambar).
-- Frekuensi simbol byte.
-- Proses penggabungan dua node dengan frekuensi terendah.
-- Huffman tree (jika jumlah simbol cukup kecil agar visualisasi tetap terbaca).
+- Contoh matriks piksel RGBA.
+- Frekuensi kemunculan simbol byte.
+- Proses penggabungan dua simpul dengan frekuensi terendah.
+- Pohon Huffman untuk jumlah simbol yang masih dapat divisualisasikan dengan jelas.
 - Tabel kode Huffman.
-- Contoh bitstream hasil encoding.
-- Verifikasi decoding byte-for-byte.
+- Contoh bitstream hasil pengodean.
+- Verifikasi bahwa data hasil decoding identik dengan data awal.
 
-Rasio `raw pixel data / encoded payload` merupakan pengukuran langsung efisiensi Huffman terhadap data piksel mentah.
+Rasio data piksel mentah terhadap bitstream menunjukkan efisiensi Huffman pada data piksel sebelum dikompresi.
 
-**Catatan:** file PNG dan JPEG sudah terkompresi. Karena itu, file `.huffimg` tidak selalu lebih kecil daripada file input. Aplikasi melaporkan ukuran aktual dan tidak menjamin setiap gambar akan menjadi lebih kecil.
+**Catatan:** PNG dan JPEG sudah merupakan format terkompresi. Karena itu, berkas `.huffimg` tidak selalu lebih kecil daripada berkas awal. Aplikasi menampilkan ukuran aktual dan tidak menjamin semua gambar akan menjadi lebih kecil.
 
 ### JPEG
 
-Aplikasi menggunakan encoder JPEG dari Pillow/libjpeg. Tahapan konseptual JPEG meliputi:
+Tahapan konseptual JPEG meliputi:
 1. Konversi RGB ke YCbCr.
 2. Chroma subsampling.
-3. Pembagian menjadi blok 8×8.
+3. Pembagian gambar menjadi blok 8×8.
 4. Discrete Cosine Transform (DCT).
 5. Kuantisasi.
-6. Entropy coding.
+6. Pengodean entropi.
 
-DCT dan kuantisasi dilakukan oleh encoder JPEG; aplikasi menjelaskan pipeline-nya dan mengevaluasi hasil rekonstruksi, bukan menampilkan setiap koefisien internal encoder.
+DCT dan kuantisasi dijalankan oleh encoder JPEG dari Pillow/libjpeg. Aplikasi menjelaskan alur tersebut dan mengevaluasi gambar hasil rekonstruksi.
 
-Metrik:
-- **MSE**: Mean Squared Error.
-- **PSNR**: Peak Signal-to-Noise Ratio.
-- **Compression ratio**: ukuran file awal dibagi ukuran file hasil.
-- **Saving (%)**: persentase penghematan ukuran file.
+Metrik yang ditampilkan:
+- **MSE (Mean Squared Error):** rata-rata kuadrat perbedaan nilai piksel.
+- **PSNR (Peak Signal-to-Noise Ratio):** ukuran kualitas rekonstruksi dalam desibel.
+- **Rasio kompresi:** ukuran berkas awal dibandingkan ukuran berkas hasil.
+- **Penghematan ukuran:** persentase perubahan ukuran berkas.
 
 ## 8. Batasan aplikasi
 
-- Huffman bekerja pada byte RGBA dari gambar yang sudah didekode. Karena implementasi encoding berjalan di Python, aplikasi membatasi input Huffman hingga 4 juta piksel agar deployment cloud tetap responsif.
-- JPEG menggunakan Pillow/libjpeg.
+- Huffman memproses byte RGBA dari gambar yang sudah didekode. Untuk menjaga aplikasi tetap responsif saat dijalankan di cloud, ukuran gambar Huffman dibatasi hingga 4 juta piksel.
+- JPEG menggunakan encoder Pillow/libjpeg.
 - JPEG tidak mempertahankan transparansi; area transparan diratakan ke latar putih.
-- Hasil ukuran file bergantung pada gambar input dan format awal. PNG/JPEG yang sudah terkompresi dapat menghasilkan ukuran output Huffman yang lebih besar.
-- Aplikasi demo ini ditujukan untuk pembelajaran dan eksperimen, bukan pengganti encoder produksi yang dioptimalkan.
+- Hasil ukuran berkas bergantung pada gambar dan format awal. Gambar PNG/JPEG yang sudah terkompresi dapat menghasilkan berkas Huffman yang lebih besar.
+- Aplikasi ditujukan untuk pembelajaran dan eksperimen pengolahan citra.
 
 ## 9. Teknologi
 
-- Python
-- Streamlit
-- Pillow
-- NumPy
-- Pandas
-- Plotly
+Python · Streamlit · Pillow · NumPy · Pandas · Plotly
